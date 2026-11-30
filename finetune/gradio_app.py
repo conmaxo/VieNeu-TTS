@@ -11,6 +11,7 @@ The other tabs drive ``train_lora.py`` / ``merge_lora.py`` / ``make_voice.py`` a
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -65,6 +66,16 @@ def run_name(name: str) -> str:
 
 def get_whisper(name: str):
     if name not in _whisper:
+        if os.name == "nt":
+            # ctranslate2 needs cuBLAS 12 / cuDNN 9 DLLs or the process dies on first use;
+            # the CUDA torch wheel ships them in torch/lib.
+            import importlib.util
+            spec = importlib.util.find_spec("torch")
+            if spec and spec.origin:
+                lib = Path(spec.origin).parent / "lib"
+                if lib.is_dir():
+                    os.add_dll_directory(str(lib))
+                    os.environ["PATH"] = f"{lib}{os.pathsep}{os.environ['PATH']}"
         try:
             from faster_whisper import WhisperModel
             import ctranslate2
