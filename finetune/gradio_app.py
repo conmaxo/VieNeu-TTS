@@ -11,6 +11,7 @@ The other tabs drive ``train_lora.py`` / ``merge_lora.py`` / ``make_voice.py`` a
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import shutil
 import subprocess
@@ -31,6 +32,8 @@ from vieneu_lora.utils import safe_path               # noqa: E402
 HEADERS = ["giữ", "file", "bắt đầu", "kết thúc", "giây", "độ tin", "text"]
 WHISPER_MODELS = ["large-v3", "large-v3-turbo", "medium"]
 _proc: subprocess.Popen | None = None   # ponytail: one job at a time, enough for a one-user UI
+# Child scripts print Vietnamese; a piped stdout on Windows defaults to cp1252 and crashes on it.
+CHILD_ENV = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
 
 
 # ---------------------------------------------------------------- helpers
@@ -83,7 +86,7 @@ def transcribe(audio16k, name: str, on_progress) -> list[Word]:
             with open(err, "w", encoding="utf-8") as ef:
                 p = subprocess.Popen([sys.executable, "-u", str(FT / "asr_worker.py"), npy, name, dev],
                                      cwd=ROOT, stdout=subprocess.PIPE, stderr=ef, text=True,
-                                     encoding="utf-8")
+                                     encoding="utf-8", errors="replace", env=CHILD_ENV)
                 for line in p.stdout:
                     d = json.loads(line)
                     words += [Word(*w) for w in d["words"]]
@@ -110,7 +113,7 @@ def run_script(script: str, *args: str):
     cmd = [sys.executable, "-u", str(FT / script), *args]
     lines = ["$ " + " ".join(cmd[1:])]
     _proc = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, bufsize=1)
+                             text=True, encoding="utf-8", errors="replace", bufsize=1, env=CHILD_ENV)
     for line in _proc.stdout:
         lines.append(line.rstrip())
         yield "\n".join(lines[-300:])
