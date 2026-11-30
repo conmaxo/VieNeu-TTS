@@ -144,10 +144,14 @@ def analyze(files, ds_dir, model_name, min_prob, overwrite, progress=gr.Progress
     return rows, summary(rows), None
 
 
+def ticked(v) -> bool:
+    return str(v).strip().lower() in ("true", "1", "1.0")
+
+
 def summary(rows) -> str:
     if not rows:
         return "Chưa có clip."
-    kept = [r for r in rows if r[0]]
+    kept = [r for r in rows if ticked(r[0])]
     mins = sum(float(r[4]) for r in kept) / 60
     return (f"**{len(rows)} clip**, giữ {len(kept)} ({mins:.1f} phút), bỏ tick {len(rows) - len(kept)}. "
             f"Bấm một dòng để nghe; sửa chữ trực tiếp trong bảng; clip độ tin thấp đã bỏ tick sẵn.")
@@ -169,9 +173,12 @@ def preview(df, ds_dir, evt: gr.SelectData):
 
 def export(df, ds_dir):
     rows = table_rows(df)
-    kept = [r for r in rows if r[0] in (True, "true", "True", 1)]
+    if not rows:
+        raise gr.Error("Bảng clip đang trống: bấm \"1. Phân tích\" và đợi chạy xong (bảng hiện clip) rồi mới xuất.")
+    kept = [r for r in rows if ticked(r[0])]
     if not kept:
-        raise gr.Error("Không có clip nào được tick.")
+        raise gr.Error(f"Cả {len(rows)} clip đang bỏ tick (độ tin dưới ngưỡng). Tick lại các clip nghe ổn, "
+                       "hoặc hạ thanh \"Bỏ tick clip có độ tin dưới\" rồi phân tích lại.")
     ds, _ = ds_paths(ds_dir)
     with open(ds / "metadata.csv", "w", encoding="utf-8") as f:
         f.write("file_name|text\n")
