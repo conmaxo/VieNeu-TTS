@@ -737,7 +737,9 @@ def load_model(backbone_choice: str, codec_choice: str, device_choice: str,
 
             using_lmdeploy = False
         
-        current_backbone = backbone_choice
+        # Synthesis picks the v3 path by `"v3" in current_backbone`; "Custom Model" alone would
+        # send a custom v3 Turbo checkpoint down the legacy path (wrong voice, no speaker emb).
+        current_backbone = "Custom v3 Turbo" if is_custom_v3_turbo else backbone_choice
         current_codec = codec_choice
         model_loaded = True
         
@@ -837,7 +839,7 @@ def load_model(backbone_choice: str, codec_choice: str, device_choice: str,
 
         # Conversation tab: available for v2 (sequential) and v3 Turbo (batched).
         is_v2 = (backbone_choice == "VieNeu-TTS-v2 (GPU)" or backbone_choice == "VieNeu-TTS-v2 (CPU)")
-        is_v3_conv = "v3" in (backbone_choice or "").lower()
+        is_v3_conv = "v3" in (current_backbone or "").lower()
         conv_tab_update = gr.update(visible=is_v2 or is_v3_conv)
 
         # Update all MAX_SPEAKERS slot dropdowns
