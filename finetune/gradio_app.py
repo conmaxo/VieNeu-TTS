@@ -11,7 +11,6 @@ The other tabs drive ``train_lora.py`` / ``merge_lora.py`` / ``make_voice.py`` a
 from __future__ import annotations
 
 import argparse
-import os
 import re
 import shutil
 import subprocess
@@ -63,36 +62,8 @@ def run_name(name: str) -> str:
     return name
 
 
-def _cuda_dlls() -> None:
-    # ctranslate2 needs cuBLAS 12 / cuDNN 9 DLLs or the process dies on first use;
-    # the CUDA torch wheel ships them in torch/lib.
-    if os.name != "nt":
-        return
-    import importlib.util
-    spec = importlib.util.find_spec("torch")
-    lib = Path(spec.origin).parent / "lib" if spec and spec.origin else None
-    if lib and lib.is_dir():
-        os.add_dll_directory(str(lib))
-        os.environ["PATH"] = f"{lib}{os.pathsep}{os.environ['PATH']}"
-
-
-def asr_worker(npy: str, name: str, device: str) -> None:
-    """Child process: transcribe a 16 kHz .npy, print one JSON line per segment."""
-    import faulthandler
-    import json
-    faulthandler.enable()            # a native crash still leaves a stack in stderr
-    _cuda_dlls()
-    from faster_whisper import WhisperModel
-    print(f"faster-whisper {name} on {device}", file=sys.stderr, flush=True)
-    model = WhisperModel(name, device=device, compute_type="float16" if device == "cuda" else "int8")
-    segs, _ = model.transcribe(np.load(npy), language="vi", word_timestamps=True, vad_filter=True)
-    for sg in segs:
-        print(json.dumps({"end": sg.end, "words": [[w.start, w.end, w.word, w.probability]
-                                                   for w in (sg.words or [])]}), flush=True)
-
-
 def transcribe(audio16k, name: str, on_progress) -> list[Word]:
-    """Run asr_worker in a child (ctranslate2 can kill the whole process on Windows).
+    """Run finetune/asr_worker.py (ctranslate2 can kill the whole process on Windows).
     Falls back to CPU when the CUDA run dies."""
     import json
     import tempfile
@@ -110,7 +81,7 @@ def transcribe(audio16k, name: str, on_progress) -> list[Word]:
             words: list[Word] = []
             err = Path(tmp) / f"{dev}.log"
             with open(err, "w", encoding="utf-8") as ef:
-                p = subprocess.Popen([sys.executable, "-u", __file__, "--asr-worker", npy, name, dev],
+                p = subprocess.Popen([sys.executable, "-u", str(FT / "asr_worker.py"), npy, name, dev],
                                      cwd=ROOT, stdout=subprocess.PIPE, stderr=ef, text=True,
                                      encoding="utf-8")
                 for line in p.stdout:
@@ -442,10 +413,7 @@ def main() -> None:
     ap.add_argument("--share", action="store_true", help="public link (Colab)")
     ap.add_argument("--port", type=int, default=7861)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--asr-worker", nargs=3, metavar=("NPY", "MODEL", "DEVICE"), help=argparse.SUPPRESS)
     args = ap.parse_args()
-    if args.asr_worker:
-        return asr_worker(*args.asr_worker)
     build().queue().launch(server_name=args.host, server_port=args.port, share=args.share,
                            allowed_paths=[str(FT)])
 
