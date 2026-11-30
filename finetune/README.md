@@ -18,6 +18,23 @@ cd VieNeu-TTS
 uv sync --extra finetune        # torch, transformers, peft, accelerate (cần GPU CUDA để train)
 ```
 
+## 🖥️ Giao diện web (tuỳ chọn)
+
+Không muốn dùng dòng lệnh? `gradio_app.py` làm cả 4 bước dưới đây trong trình duyệt, và **tự cắt dữ liệu từ audio dài**: bạn chỉ cần upload một hoặc nhiều file dài (podcast, sách nói…) của cùng một người nói, không cần cắt clip hay gõ transcript.
+
+```bash
+uv pip install faster-whisper                  # phiên âm audio dài (chạy được trên CPU/Mac)
+uv run python finetune/gradio_app.py           # mở http://127.0.0.1:7861
+uv run python finetune/gradio_app.py --share   # Colab / máy từ xa: link công khai
+```
+
+1. **Chuẩn bị data**: faster-whisper phiên âm kèm mốc thời gian từng từ, app cắt clip 3–15 s ở cuối câu hoặc chỗ ngắt nghỉ. Bạn duyệt trong bảng: bấm dòng để nghe, sửa chữ, bỏ tick clip xấu (clip whisper nhận dạng kém tin cậy đã bỏ tick sẵn). "Xuất dataset" ghi `metadata.csv` + `raw_audio/` rồi chạy `prepare_dataset.py`.
+2. **Train LoRA**: các tuỳ chọn hay dùng của `train_lora.py`, log trực tiếp, biểu đồ `audio_loss` / `acc_cb0` / `eval_loss`, nút Dừng.
+3. **Merge + đóng gói giọng**: `merge_lora.py` (tuỳ chọn push Hugging Face) và `make_voice.py`.
+4. **Nghe thử** model đã merge với giọng vừa đóng gói.
+
+Tab 2–4 cần GPU CUDA (như các script). Trên Mac/CPU chỉ dùng được tab 1, các tab còn lại hiện cảnh báo. Mọi thư mục nhập trong app phải nằm trong `finetune/`.
+
 ## 1. Chuẩn bị dữ liệu
 
 ```
