@@ -31,7 +31,6 @@ from vieneu_lora.utils import safe_path               # noqa: E402
 
 HEADERS = ["giữ", "file", "bắt đầu", "kết thúc", "giây", "độ tin", "text"]
 WHISPER_MODELS = ["large-v3", "large-v3-turbo", "medium"]
-_whisper: dict = {}
 _proc: subprocess.Popen | None = None   # ponytail: one job at a time, enough for a one-user UI
 
 
@@ -64,28 +63,72 @@ def run_name(name: str) -> str:
     return name
 
 
-def get_whisper(name: str):
-    if name not in _whisper:
-        if os.name == "nt":
-            # ctranslate2 needs cuBLAS 12 / cuDNN 9 DLLs or the process dies on first use;
-            # the CUDA torch wheel ships them in torch/lib.
-            import importlib.util
-            spec = importlib.util.find_spec("torch")
-            if spec and spec.origin:
-                lib = Path(spec.origin).parent / "lib"
-                if lib.is_dir():
-                    os.add_dll_directory(str(lib))
-                    os.environ["PATH"] = f"{lib}{os.pathsep}{os.environ['PATH']}"
-        try:
-            from faster_whisper import WhisperModel
-            import ctranslate2
-        except ImportError:
-            raise gr.Error("Chưa cài faster-whisper: chạy `uv pip install faster-whisper` rồi mở lại app.")
-        cuda = ctranslate2.get_cuda_device_count() > 0
-        _whisper.clear()   # keep one model in memory
-        _whisper[name] = WhisperModel(name, device="cuda" if cuda else "cpu",
-                                      compute_type="float16" if cuda else "int8")
-    return _whisper[name]
+def _cuda_dlls() -> None:
+    # ctranslate2 needs cuBLAS 12 / cuDNN 9 DLLs or the process dies on first use;
+    # the CUDA torch wheel ships them in torch/lib.
+    if os.name != "nt":
+        return
+    import importlib.util
+    spec = importlib.util.find_spec("torch")
+    lib = Path(spec.origin).parent / "lib" if spec and spec.origin else None
+    if lib and lib.is_dir():
+        os.add_dll_directory(str(lib))
+        os.environ["PATH"] = f"{lib}{os.pathsep}{os.environ['PATH']}"
+
+
+def asr_worker(npy: str, name: str, device: str) -> None:
+    """Child process: transcribe a 16 kHz .npy, print one JSON line per segment."""
+    import faulthandler
+    import json
+    faulthandler.enable()            # a native crash still leaves a stack in stderr
+    _cuda_dlls()
+    from faster_whisper import WhisperModel
+    print(f"faster-whisper {name} on {device}", file=sys.stderr, flush=True)
+    model = WhisperModel(name, device=device, compute_type="float16" if device == "cuda" else "int8")
+    segs, _ = model.transcribe(np.load(npy), language="vi", word_timestamps=True, vad_filter=True)
+    for sg in segs:
+        print(json.dumps({"end": sg.end, "words": [[w.start, w.end, w.word, w.probability]
+                                                   for w in (sg.words or [])]}), flush=True)
+
+
+def transcribe(audio16k, name: str, on_progress) -> list[Word]:
+    """Run asr_worker in a child (ctranslate2 can kill the whole process on Windows).
+    Falls back to CPU when the CUDA run dies."""
+    import json
+    import tempfile
+    try:
+        import ctranslate2
+        import faster_whisper  # noqa: F401
+    except ImportError:
+        raise gr.Error("Chưa cài faster-whisper: chạy `uv pip install faster-whisper` rồi mở lại app.")
+    # ponytail: model reloads per file (~10 s); keep a long-lived worker if that ever matters
+    devices = ["cuda", "cpu"] if ctranslate2.get_cuda_device_count() > 0 else ["cpu"]
+    with tempfile.TemporaryDirectory() as tmp:
+        npy = str(Path(tmp) / "a.npy")
+        np.save(npy, audio16k.astype(np.float32))
+        for dev in devices:
+            words: list[Word] = []
+            err = Path(tmp) / f"{dev}.log"
+            with open(err, "w", encoding="utf-8") as ef:
+                p = subprocess.Popen([sys.executable, "-u", __file__, "--asr-worker", npy, name, dev],
+                                     cwd=ROOT, stdout=subprocess.PIPE, stderr=ef, text=True,
+                                     encoding="utf-8")
+                for line in p.stdout:
+                    d = json.loads(line)
+                    words += [Word(*w) for w in d["words"]]
+                    on_progress(d["end"])
+                code = p.wait()
+            log = err.read_text(encoding="utf-8", errors="replace").strip()
+            print(log, file=sys.stderr)
+            if code == 0:
+                return words
+            tail = "\n".join(log.splitlines()[-8:])
+            print(f"[asr] whisper on {dev} exited with {code}", file=sys.stderr)
+            if dev == devices[-1]:
+                raise gr.Error(f"faster-whisper trên {dev} bị lỗi (mã {code}): {tail}")
+            gr.Warning(f"faster-whisper trên GPU bị lỗi (mã {code}), chuyển sang CPU (chậm hơn). "
+                       f"Log: {tail}", duration=None)
+    return []
 
 
 def run_script(script: str, *args: str):
@@ -131,7 +174,6 @@ def analyze(files, ds_dir, model_name, min_prob, overwrite, progress=gr.Progress
             (ds / f).unlink(missing_ok=True)
     raw.mkdir(parents=True, exist_ok=True)
 
-    model = get_whisper(model_name)
     rows, used = [], set()
     for fi, f in enumerate(files):
         path = Path(f if isinstance(f, str) else f.name)
@@ -141,13 +183,9 @@ def analyze(files, ds_dir, model_name, min_prob, overwrite, progress=gr.Progress
         while stem in used:
             stem += "_"
         used.add(stem)
-        segs, info = model.transcribe(soxr.resample(wav, sr, 16000), language="vi",
-                                      word_timestamps=True, vad_filter=True)
-        words = []
-        for s in segs:
-            words += [Word(w.start, w.end, w.word, w.probability) for w in (s.words or [])]
-            progress(fi / len(files) + s.end / info.duration / len(files),
-                     desc=f"Phiên âm {path.name} ({fi + 1}/{len(files)})")
+        dur, desc = len(wav) / sr, f"Phiên âm {path.name} ({fi + 1}/{len(files)})"
+        words = transcribe(soxr.resample(wav, sr, 16000), model_name,
+                              lambda t: progress((fi + min(t / dur, 1)) / len(files), desc=desc))
         for k, s in enumerate(segment_words(words, min_prob=min_prob, total=len(wav) / sr), 1):
             name = f"{stem}_{k:04d}.wav"
             sf.write(str(raw / name), wav[int(s.start * sr):int(s.end * sr)], sr, subtype="PCM_16")
@@ -404,7 +442,10 @@ def main() -> None:
     ap.add_argument("--share", action="store_true", help="public link (Colab)")
     ap.add_argument("--port", type=int, default=7861)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--asr-worker", nargs=3, metavar=("NPY", "MODEL", "DEVICE"), help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.asr_worker:
+        return asr_worker(*args.asr_worker)
     build().queue().launch(server_name=args.host, server_port=args.port, share=args.share,
                            allowed_paths=[str(FT)])
 
